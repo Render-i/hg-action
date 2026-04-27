@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>StreamHG URL Upload Manager - Per Task Actions</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; background: #f4f7fa; }
+    .container { max-width: 1100px; margin: auto; background: white; padding: 25px; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+    h1 { text-align: center; color: #1e3a8a; }
+    h2 { color: #1e40af; }
+    input, button { padding: 10px; margin: 8px 0; font-size: 16px; border-radius: 6px; }
+    input[type="text"] { width: 100%; }
+    button { background: #2563eb; color: white; border: none; cursor: pointer; font-weight: bold; }
+    button:hover { background: #1e40af; }
+    button.delete { background: #dc2626; }
+    button.delete:hover { background: #b91c1c; }
+    .section { margin: 30px 0; padding: 20px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; }
+    .result { margin-top: 15px; padding: 12px; background: #f1f5f9; border-radius: 6px; font-family: monospace; white-space: pre-wrap; max-height: 400px; overflow-y: auto; }
+    table { width: 100%; border-collapse: collapse; margin-top: 15px; }
+    th, td { padding: 12px; text-align: left; border-bottom: 1px solid #ddd; }
+    th { background: #e0e7ff; }
+    .status-pending { color: #f59e0b; }
+    .status-processing { color: #3b82f6; }
+    .status-completed { color: #15803d; }
+    .status-failed { color: #dc2626; }
+    .no-tasks { text-align: center; color: #64748b; font-style: italic; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>StreamHG URL Upload Manager</h1>
+
+    <!-- API Key -->
+    <div class="section">
+      <strong>API Key:</strong>
+      <input type="text" id="apiKey" placeholder="Enter your StreamHG API key">
+    </div>
+
+    <!-- Upload Section -->
+    <div class="section">
+      <h2>Upload New File by URL</h2>
+      <input type="text" id="remoteUrl" placeholder="https://example.com/video.mp4">
+      <button onclick="uploadByUrl()">Start Upload</button>
+      <div id="uploadResult" class="result"></div>
+    </div>
+
+    <!-- Task List -->
+    <div class="section">
+      <h2>Current URL Upload Tasks 
+        <button onclick="refreshTaskList()" style="font-size:14px; padding:6px 12px; float:right;">Refresh List</button>
+      </h2>
+      <div id="taskList"></div>
+    </div>
+
+    <!-- Bulk Actions -->
+    <div class="section">
+      <h2>Bulk Actions</h2>
+      <button onclick="performBulkAction('restart_errors')">Restart All Failed Uploads</button>
+      <button onclick="performBulkAction('delete_errors')">Delete All Failed Uploads</button>
+      <button onclick="performBulkAction('delete_all')">Delete All Uploads</button>
+    </div>
+  </div>
+
+  <script>
+    const baseUrl = "https://streamhgapi.com/api";
+
+    async function apiCall(endpoint, params = {}) {
+      const key = document.getElementById("apiKey").value.trim();
+      if (!key) {
+        alert("Please enter your API Key first!");
+        return null;
+      }
+
+      let url = `${baseUrl}${endpoint}?key=${encodeURIComponent(key)}`;
+      Object.entries(params).forEach(([k, v]) => {
+        if (v) url += `&${k}=${encodeURIComponent(v)}`;
+      });
+
+      try {
+        const res = await fetch(url);
+        return await res.json();
+      } catch (e) {
+        return { status: 0, msg: "Network error" };
+      }
+    }
+
+    async function uploadByUrl() {
+      const url = document.getElementById("remoteUrl").value.trim();
+      if (!url) return alert("Enter a remote URL");
+
+      const resultDiv = document.getElementById("uploadResult");
+      resultDiv.innerHTML = "Sending upload request...";
+
+      const data = await apiCall("/upload/url", { url: url });
+      if (data && data.status === 200) {
+        resultDiv.innerHTML = `<span style="color:green">Upload started! Filecode: ${data.result?.filecode || 'Pending...'}</span>`;
+        setTimeout(refreshTaskList, 1000);
+      } else {
+        resultDiv.innerHTML = `<span style="color:red">Error: ${data?.msg || 'Unknown'}</span>`;
+      }
+    }
+
+    async function refreshTaskList() {
+      const container = document.getElementById("taskList");
+      container.innerHTML = "<p>Loading tasks...</p>";
+
+      const data = await apiCall("/file/url_uploads");
+
+      if (!data || !data.result || data.result.length === 0) {
+        container.innerHTML = `<p class="no-tasks">No active URL upload tasks found.</p>`;
+        return;
+      }
+
+      let html = `<table>
+        <tr>
+          <th>Remote URL</th>
+          <th>Progress</th>
+          <th>Status</th>
+          <th>Filecode</th>
+          <th>Action</th>
+        </tr>`;
+
+      data.result.forEach(task => {
+        const statusClass = task.status === "PENDING" ? "status-pending" :
+                           task.status === "COMPLETED" ? "status-completed" :
+                           task.status === "FAILED" ? "status-failed" : "status-processing";
+
+        const hasFilecode = task.file_code && task.file_code.trim() !== "";
+
+        html += `<tr>
+          <td style="max-width:400px; overflow:hidden; text-overflow:ellipsis;">${task.remote_url}</td>
+          <td>${task.progress}%</td>
+          <td><span class="${statusClass}">${task.status}</span></td>
+          <td>${task.file_code || '-'}</td>
+          <td>
+            ${hasFilecode ? 
+              `<button class="delete" onclick="deleteSingleTask('${task.file_code}')">Delete</button>` : 
+              `<small style="color:#888">No action yet</small>`
+            }
+          </td>
+        </tr>`;
+      });
+
+      html += `</table>`;
+      container.innerHTML = html;
+    }
+
+    async function deleteSingleTask(filecode) {
+      if (!confirm(`Delete this upload task?\nFilecode: ${filecode}`)) return;
+
+      const data = await apiCall("/file/url_actions", { delete_code: filecode });
+
+      if (data && data.status === 200) {
+        alert("Task deleted successfully");
+        refreshTaskList();   // Refresh the list automatically
+      } else {
+        alert("Failed to delete: " + (data?.msg || "Unknown error"));
+      }
+    }
+
+    async function performBulkAction(action) {
+      if (!confirm(`Perform bulk action: ${action}?`)) return;
+
+      const params = {};
+      if (action === 'restart_errors') params.restart_errors = 1;
+      if (action === 'delete_errors') params.delete_errors = 1;
+      if (action === 'delete_all') params.delete_all = 1;
+
+      const data = await apiCall("/file/url_actions", params);
+
+      if (data && data.status === 200) {
+        alert("Bulk action completed successfully");
+        refreshTaskList();
+      } else {
+        alert("Action failed");
+      }
+    }
+
+    // Auto refresh list every 8 seconds (optional but useful)
+    setInterval(() => {
+      if (document.getElementById("apiKey").value.trim()) {
+        refreshTaskList();
+      }
+    }, 8000);
+
+    // Initial load
+    window.onload = () => {
+      // You can call refreshTaskList() here if you want list on page load
+    };
+  </script>
+</body>
+</html>
